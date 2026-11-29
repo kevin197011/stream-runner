@@ -63,6 +63,10 @@ func (n pullNet) slow() bool {
 }
 
 func probePull(src string) pullNet {
+	return probePullCtx(context.Background(), src)
+}
+
+func probePullCtx(ctx context.Context, src string) pullNet {
 	var out pullNet
 	u, err := url.Parse(src)
 	if err != nil || u.Hostname() == "" {
@@ -74,7 +78,7 @@ func probePull(src string) pullNet {
 		port = "1935"
 	}
 	out.host = net.JoinHostPort(u.Hostname(), port)
-	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 	start := time.Now()
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, u.Hostname())
@@ -90,7 +94,8 @@ func probePull(src string) pullNet {
 	}
 	out.ip = ips[0].String()
 	start = time.Now()
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(out.ip, port), dialTimeout)
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(out.ip, port))
 	out.dial = time.Since(start)
 	out.dialed = true
 	if err != nil {
@@ -121,13 +126,14 @@ func newPaceTracker(streamID string, probe func() pullNet) *paceTracker {
 
 func (p *paceTracker) note(pts time.Duration) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	t := p.now()
 	if !p.haveBase {
 		p.lastWall, p.lastMedia, p.haveBase = t, pts, true
+		p.mu.Unlock()
 		return
 	}
 	if t.Sub(p.lastWall) < statsPeriod {
+		p.mu.Unlock()
 		return
 	}
 	gap := t.Sub(p.lastWall)
@@ -145,23 +151,32 @@ func (p *paceTracker) note(pts time.Duration) {
 	if gap > 0 {
 		speed = fmt.Sprintf("%.2fx", float64(mediaDelta)/float64(gap))
 	}
+	behind := p.behind
 	p.lastWall = t
 	p.lastMedia = pts
-	setBehindSeconds(p.streamID, p.behind.Seconds())
-	netSample := p.probe()
+	streamID := p.streamID
+	probe := p.probe
+	p.mu.Unlock()
+
+	setBehindSeconds(streamID, behind.Seconds())
 	attrs := []any{
-		"stream_id", p.streamID,
-		"behind_s", fmt.Sprintf("%.1f", p.behind.Seconds()),
+		"stream_id", streamID,
+		"behind_s", fmt.Sprintf("%.1f", behind.Seconds()),
 		"speed", speed,
 		"gap_s", fmt.Sprintf("%.1f", gap.Seconds()),
 	}
-	attrs = append(attrs, netSample.logAttrs()...)
-	switch {
-	case p.behind >= lagWarn || gap > statsPeriod*2:
+	lagging := behind >= lagWarn || gap > statsPeriod*2
+	if lagging {
 		slog.Warn("source lagging", attrs...)
-	case netSample.slow():
-		slog.Warn("pull network", attrs...)
-	default:
+	} else {
 		slog.Info("source pace", attrs...)
 	}
+	// Probe off the media callback path so DNS/dial never stalls remux.
+	go func() {
+		netSample := probe()
+		if !netSample.slow() {
+			return
+		}
+		slog.Warn("pull network", append(attrs, netSample.logAttrs()...)...)
+	}()
 }

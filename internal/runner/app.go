@@ -62,16 +62,24 @@ func ReloadConfig(state *AppState) error {
 	}
 	state.mu.Unlock()
 
+	var wg sync.WaitGroup
 	for _, c := range changes {
-		if c.stop != nil {
+		if c.stop == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(c change) {
+			defer wg.Done()
 			slog.Info("stopping stream", "stream_id", c.id)
 			c.stop.Stop()
 			// Keep counter series across src/dst replace; drop only when id leaves config.
 			if c.start == nil {
 				deleteStreamMetrics(c.id)
 			}
-		}
+		}(c)
 	}
+	wg.Wait()
+
 	for _, c := range changes {
 		if c.start != nil {
 			slog.Info("starting stream", "stream_id", c.id)
@@ -85,13 +93,20 @@ func ReloadConfig(state *AppState) error {
 func StopWorkers(state *AppState) {
 	state.mu.Lock()
 	workers := make([]*StreamWorker, 0, len(state.workers))
-	for _, w := range state.workers {
+	ids := make([]string, 0, len(state.workers))
+	for id, w := range state.workers {
 		workers = append(workers, w)
+		ids = append(ids, id)
 	}
 	state.mu.Unlock()
-	for _, w := range workers {
-		id := w.cfg.ID
-		w.Stop()
-		deleteStreamMetrics(id)
+	var wg sync.WaitGroup
+	for i, w := range workers {
+		wg.Add(1)
+		go func(id string, w *StreamWorker) {
+			defer wg.Done()
+			w.Stop()
+			deleteStreamMetrics(id)
+		}(ids[i], w)
 	}
+	wg.Wait()
 }

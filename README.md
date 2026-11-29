@@ -7,7 +7,7 @@
 - 多路 RTMP remux（纯 Go gortmplib，无 ffmpeg）
 - 自动重连：短失败 1s→30s 退避；连续播放 ≥20s 后再断则 1s 重拉
 - SIGHUP / `systemctl reload` 热重载配置
-- JSON 服务日志按日轮转（默认保留 30 天）
+- 服务日志按日轮转（默认 text，`LOG_FORMAT=json` 可选；保留 30 天）
 - systemd 打包（deb/rpm）+ PID 管理
 - Prometheus `/metrics`（默认 `:9108`，`METRICS_ADDR=` 关闭）
 
@@ -139,17 +139,17 @@ sudo kill -HUP $(cat /var/run/stream-runner.pid)
 
 ### 日志格式
 
-`stream.log` 是服务 JSON 日志（含 relay 错误与源节奏）。systemd 下也可用 `journalctl -u stream-runner -f`。
+对齐 kk-aiops / kkcore：`LOG_LEVEL`（默认 `info`）、`LOG_FORMAT`（`text` \| `json`，默认 **text**）。写入 `/var/log/stream-runner/stream.log`。systemd 下也可用 `journalctl -u stream-runner -f`。
 
-拉流成功后，每 10 秒在 `stream.log` 记一条源节奏。`behind_s` 是从这次拉流起，墙上时间比媒体 PTS 多出来的秒数：大于 0 表示源送得比实时慢。达到 3 秒，或两次采样间隔超过 20 秒，记 `source lagging`。`speed` 是该窗口内媒体时间 / 墙钟 的近似倍速，明显低于 `1.0x` 同样说明源在拖。
+拉流成功后，每 10 秒记一条源节奏。`behind_s` 是墙上时间比媒体 PTS 多出的秒数；≥3s 或采样间隙 >20s 记 `source lagging`。`speed` 为该窗口媒体/墙钟近似倍速。
 
-同一条里带拉流路径：`src_host`、`src_ip`、`resolve_ms`、`dial_ms`。解析或握手失败多一个 `dial_error`。握手达到 300 毫秒或失败，而媒体时钟还正常时，记 `pull network`。relay 退出时也会再探一次并写在 `relay exited` 上。`behind_s` 变大而 `dial_ms` 很小，是源没在送；两个一起变大，网络也慢。这不是正在拉流那条连接的内核 RTT，也不是摄像机到画面的端到端延迟。
+拉流路径探测（`src_host` / `dial_ms` 等）在独立 goroutine：慢握手或失败记 `pull network`，不堵 remux。relay 退出时再探一次写在 `relay exited` 上。
 
 ### 日志轮转
 
-- 按本地日历日轮转：跨日时把当前 `stream.log` 改名为 `stream.log.YYYY-MM-DD` 并重新打开
-- 默认保留最近 30 天的按日日志（常量 `LogKeepDays`）
-- 每小时检查一次；启动时也会检查并清理过期文件
+- 按**打开日**跨本地日历日：改名为 `stream.log.YYYY-MM-DD` 并重新打开（不依赖 mtime）
+- 默认保留最近 30 天（`LogKeepDays`）
+- 每分钟检查；启动时也会检查并清理过期文件
 
 ## 信号处理
 
@@ -206,7 +206,7 @@ curl -s http://127.0.0.1:9108/metrics | grep stream_runner_
 
 路径覆盖（本机调试）：`STREAM_RUNNER_CONFIG`、`STREAM_RUNNER_LOG_DIR`、`STREAM_RUNNER_LOG_FILE`、`STREAM_RUNNER_PID`。
 
-环境变量：`METRICS_ADDR`（默认 `:9108`；设为空字符串则关闭）。另含 Go / process collector。
+环境变量：`LOG_LEVEL`、`LOG_FORMAT`、`METRICS_ADDR`（默认 `:9108`；空字符串关闭）。另含 Go / process collector。
 
 Prometheus scrape 示例：
 

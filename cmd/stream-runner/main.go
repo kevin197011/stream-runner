@@ -62,7 +62,8 @@ func run() int {
 
 	runner.StartMetricsServer(runner.MetricsAddrFromEnv())
 
-	sigChan := make(chan os.Signal, 1)
+	// Buffer >1 so SIGHUP during reload does not drop a following SIGTERM.
+	sigChan := make(chan os.Signal, 4)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	slog.Info("stream-runner starting")
 
@@ -73,7 +74,7 @@ func run() int {
 	}
 
 	go func() {
-		ticker := time.NewTicker(time.Hour)
+		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
 			if err := runner.SyncLog(runner.LogFile, false); err != nil {

@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -59,6 +60,11 @@ func parseRTMPURL(raw string) (*url.URL, error) {
 	return normalizeRTMPURL(u), nil
 }
 
+func rtmpDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	d := net.Dialer{Timeout: rwTimeout}
+	return d.DialContext(ctx, network, address)
+}
+
 func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 	srcURL, err := parseRTMPURL(src)
 	if err != nil {
@@ -69,14 +75,28 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 		return fmt.Errorf("dst: %w", err)
 	}
 
-	player := &gortmplib.Client{URL: srcURL, Publish: false}
-	if err := player.Initialize(ctx); err != nil {
+	player := &gortmplib.Client{
+		URL:         srcURL,
+		Publish:     false,
+		DialContext: rtmpDialContext,
+	}
+	playCtx, cancelPlay := context.WithTimeout(ctx, rwTimeout)
+	err = player.Initialize(playCtx)
+	cancelPlay()
+	if err != nil {
 		return fmt.Errorf("play connect: %w", err)
 	}
 	defer player.Close()
 
-	publisher := &gortmplib.Client{URL: dstURL, Publish: true}
-	if err := publisher.Initialize(ctx); err != nil {
+	publisher := &gortmplib.Client{
+		URL:         dstURL,
+		Publish:     true,
+		DialContext: rtmpDialContext,
+	}
+	pubCtx, cancelPub := context.WithTimeout(ctx, rwTimeout)
+	err = publisher.Initialize(pubCtx)
+	cancelPub()
+	if err != nil {
 		return fmt.Errorf("publish connect: %w", err)
 	}
 	defer publisher.Close()
@@ -98,18 +118,17 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 		return fmt.Errorf("no tracks on source")
 	}
 
-	if err := publisher.NetConn().SetReadDeadline(time.Now().Add(rwTimeout)); err != nil {
-		return err
-	}
 	writer := &gortmplib.Writer{Conn: publisher, Tracks: reader.Tracks()}
 	if err := writer.Initialize(); err != nil {
 		return fmt.Errorf("writer: %w", err)
 	}
 
 	slog.Info("relaying", "stream_id", streamID, "tracks", len(reader.Tracks()))
+	setStreamUp(streamID, true)
 
 	var writeErr atomic.Pointer[error]
 	pace := newPaceTracker(streamID, func() pullNet { return probePull(src) })
+	pubConn := publisher.NetConn()
 	fail := func(err error) {
 		if err == nil {
 			return
@@ -118,7 +137,11 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 		player.Close()
 		publisher.Close()
 	}
-	if err := wireTracks(reader, writer, pace, fail); err != nil {
+	writeFail := func(write func() error) {
+		_ = pubConn.SetWriteDeadline(time.Now().Add(rwTimeout))
+		fail(write())
+	}
+	if err := wireTracks(reader, writer, pace, writeFail); err != nil {
 		return err
 	}
 
@@ -129,6 +152,7 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 		if err := player.NetConn().SetReadDeadline(time.Now().Add(rwTimeout)); err != nil {
 			return err
 		}
+		_ = pubConn.SetWriteDeadline(time.Now().Add(rwTimeout))
 		if err := reader.Read(); err != nil {
 			if e := writeErr.Load(); e != nil {
 				return *e
@@ -145,57 +169,57 @@ func wireTracks(
 	reader *gortmplib.Reader,
 	writer *gortmplib.Writer,
 	pace *paceTracker,
-	fail func(error),
+	writeFail func(func() error),
 ) error {
 	for _, track := range reader.Tracks() {
 		switch track.Codec.(type) {
 		case *codecs.AV1:
 			reader.OnDataAV1(track, func(pts time.Duration, tu [][]byte) {
 				pace.note(pts)
-				fail(writer.WriteAV1(track, pts, tu))
+				writeFail(func() error { return writer.WriteAV1(track, pts, tu) })
 			})
 		case *codecs.VP9:
 			reader.OnDataVP9(track, func(pts time.Duration, frame []byte) {
 				pace.note(pts)
-				fail(writer.WriteVP9(track, pts, frame))
+				writeFail(func() error { return writer.WriteVP9(track, pts, frame) })
 			})
 		case *codecs.H265:
 			reader.OnDataH265(track, func(pts, dts time.Duration, au [][]byte) {
 				pace.note(pts)
-				fail(writer.WriteH265(track, pts, dts, au))
+				writeFail(func() error { return writer.WriteH265(track, pts, dts, au) })
 			})
 		case *codecs.H264:
 			reader.OnDataH264(track, func(pts, dts time.Duration, au [][]byte) {
 				pace.note(pts)
-				fail(writer.WriteH264(track, pts, dts, au))
+				writeFail(func() error { return writer.WriteH264(track, pts, dts, au) })
 			})
 		case *codecs.Opus:
 			reader.OnDataOpus(track, func(pts time.Duration, packet []byte) {
-				fail(writer.WriteOpus(track, pts, packet))
+				writeFail(func() error { return writer.WriteOpus(track, pts, packet) })
 			})
 		case *codecs.FLAC:
 			reader.OnDataFLAC(track, func(pts time.Duration, frame []byte) {
-				fail(writer.WriteFLAC(track, pts, frame))
+				writeFail(func() error { return writer.WriteFLAC(track, pts, frame) })
 			})
 		case *codecs.MPEG4Audio:
 			reader.OnDataMPEG4Audio(track, func(pts time.Duration, au []byte) {
-				fail(writer.WriteMPEG4Audio(track, pts, au))
+				writeFail(func() error { return writer.WriteMPEG4Audio(track, pts, au) })
 			})
 		case *codecs.MPEG1Audio:
 			reader.OnDataMPEG1Audio(track, func(pts time.Duration, frame []byte) {
-				fail(writer.WriteMPEG1Audio(track, pts, frame))
+				writeFail(func() error { return writer.WriteMPEG1Audio(track, pts, frame) })
 			})
 		case *codecs.AC3:
 			reader.OnDataAC3(track, func(pts time.Duration, frame []byte) {
-				fail(writer.WriteAC3(track, pts, frame))
+				writeFail(func() error { return writer.WriteAC3(track, pts, frame) })
 			})
 		case *codecs.G711:
 			reader.OnDataG711(track, func(pts time.Duration, samples []byte) {
-				fail(writer.WriteG711(track, pts, samples))
+				writeFail(func() error { return writer.WriteG711(track, pts, samples) })
 			})
 		case *codecs.LPCM:
 			reader.OnDataLPCM(track, func(pts time.Duration, samples []byte) {
-				fail(writer.WriteLPCM(track, pts, samples))
+				writeFail(func() error { return writer.WriteLPCM(track, pts, samples) })
 			})
 		default:
 			return fmt.Errorf("unsupported codec %T", track.Codec)

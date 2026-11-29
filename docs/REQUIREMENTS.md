@@ -2,7 +2,7 @@
 
 ## 背景与目标
 
-用纯 Go（gortmplib）把多路 RTMP 源流 remux 到目标地址，连接断开后自动重拉；运维侧支持 systemd、SIGHUP 热重载与可轮转的 JSON 日志。
+用纯 Go（gortmplib）把多路 RTMP 源流 remux 到目标地址，连接断开后自动重拉；运维侧支持 systemd、SIGHUP 热重载与可轮转的 slog 日志（对齐 kk-aiops `LOG_LEVEL` / `LOG_FORMAT`）。
 
 ### 非目标
 
@@ -22,9 +22,9 @@
 | FR-SR-01 | 多路流并发      | `streams.yml` 中多条 `id/src/dst` 各自独立 relay goroutine                                                                                                                     |
 | FR-SR-02 | 自动重连        | relay 退出后重拉；短跑失败退避 1s→30s；连续播放 ≥20s 后再断则 1s 重拉                                                                                                          |
 | FR-SR-03 | 配置热重载      | `SIGHUP` / `systemctl reload`：停删改、启新增、换 src/dst；坏配置不改现网 worker                                                                                               |
-| FR-SR-04 | 日志            | 服务 JSON → `stream.log`；relay 错误/节奏告警带 stream id                                                                                                                      |
-| FR-SR-05 | 日志轮转        | 按本地日历日将 `stream.log` 归档为 `stream.log.YYYY-MM-DD`；默认保留 30 天；启动与每小时检查                                                                                   |
-| FR-SR-06 | 源节奏观测      | 用媒体 PTS 相对墙钟算 `behind_s` / 近似 `speed`；慢握手或落后打 `source lagging` / `pull network`                                                                              |
+| FR-SR-04 | 日志            | 写 `stream.log`；`LOG_LEVEL`（默认 info）+ `LOG_FORMAT`（`text`\|`json`，默认 **text**，对齐 kkcore）；relay 错误/节奏告警带 stream id                                         |
+| FR-SR-05 | 日志轮转        | 按**打开日**跨本地日历日将 `stream.log` 归档为 `stream.log.YYYY-MM-DD`；默认保留 30 天；启动与每分钟检查                                                                       |
+| FR-SR-06 | 源节奏观测      | 用媒体 PTS 相对墙钟算 `behind_s` / 近似 `speed`；落后打 `source lagging`；慢握手异步打 `pull network`（不堵 remux）                                                            |
 | FR-SR-07 | systemd 打包    | deb/rpm 安装二进制、配置模板、unit；首次安装生成 `/etc` 配置且不覆盖已有                                                                                                       |
 | FR-SR-08 | Prometheus 指标 | 默认 `METRICS_ADDR=:9108` 暴露 `/metrics`；空字符串关闭；含 `stream_up` / `relay_restarts_total` / `behind_seconds`（按 `stream_id`）及 Go/process collector；流删除时清 label |
 
@@ -32,9 +32,10 @@
 
 - Go 1.27+；**无**运行时外部二进制依赖（不依赖 ffmpeg）
 - 配置路径默认 `/etc/stream-runner/streams.yml`；可用 `STREAM_RUNNER_CONFIG` / `STREAM_RUNNER_LOG_DIR` / `STREAM_RUNNER_PID` 覆盖
+- 日志：`LOG_LEVEL` / `LOG_FORMAT`（与 kk-aiops 同名同义）；文件仍落 `STREAM_RUNNER_LOG_*`
 - PID：`/var/run/stream-runner.pid`；Stop 取消 in-process relay（关 RTMP 连接）
-- 指标：`METRICS_ADDR` 默认 `:9108`（空=关闭）；路径 `/metrics`
-- RTMP URL：兼容常见 `rtmp://host/app/stream`（末段为 stream key）；亦支持 gortmplib 的 `rtmp://host/app#stream`
+- 指标：`METRICS_ADDR` 默认 `:9108`（空=关闭）；路径 `/metrics`；HTTP `ReadHeaderTimeout=5s`
+- RTMP：拨号/握手/读写 deadline 默认 10s；URL 兼容 `rtmp://host/app/stream`（末段→stream key）与 `rtmp://host/app#stream`
 
 ## 架构概览
 
@@ -42,7 +43,7 @@
 module github.com/kevin197011/stream-runner
 cmd/stream-runner → internal/runner
   config load → AppState workers → gortmplib play→publish remux (+ PTS pace)
-  slog JSON file + daily rotate (keep 30d)
+  slog text|json file + daily rotate by opened day (keep 30d)
   SIGHUP reload / SIGTERM stop
   HTTP /metrics (METRICS_ADDR, default :9108)
 ```
@@ -96,6 +97,7 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 
 | 版本  | 日期       | 说明                                                                                           |
 | ----- | ---------- | ---------------------------------------------------------------------------------------------- |
+| 1.1.1 | 2026-11-29 | 日志对齐 kk-aiops；轮转/退避/握手超时/并行停流等可靠性修复                                     |
 | 1.1.0 | 2026-11-23 | 原生 gortmplib remux，去掉 ffmpeg 运行时依赖；指标 `relay_restarts_total`                      |
 | 1.0.0 | 2025       | 初版多路拉流、热重载、打包                                                                     |
 | —     | 2026-11-11 | 代码布局改为 `cmd/` + `internal/runner`；配置与 unit 落盘到仓库                                |
@@ -107,6 +109,13 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 | —     | 2026-11-11 | 修复 Release：不再 chmod 已删除的 packaging/；module 路径 github.com/kevin197011/stream-runner |
 
 ## 开发进度记录
+
+### 2026-11-29
+
+- **做了什么**：日志对齐 kk-aiops（`LOG_LEVEL`/`LOG_FORMAT`，默认 text）；按打开日轮转；健康长跑后退避先复位再 sleep；Dial/握手/写 deadline；`stream_up` 在 relaying 后置 1；pace probe 异步；并行 Stop；信号缓冲 4；`behind` 断流清零；metrics `ReadHeaderTimeout`
+- **决策**：不引入 kkcore 依赖，只对齐 env 名与 slog text/json 默认；轮转以 openedDay 为准（mtime 会被持续写入刷成「今天」）
+- **验证**：`go test -race -count=1 ./...`（18 pass）
+- **遗留**：无
 
 ### 2026-11-23
 

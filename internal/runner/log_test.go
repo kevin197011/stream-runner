@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func TestLogRotateByDay(t *testing.T) {
+func TestLogRotateByOpenedDay(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "stream.log")
 	prev := slog.Default()
@@ -27,6 +27,7 @@ func TestLogRotateByDay(t *testing.T) {
 		if logFile != nil {
 			_ = logFile.Close()
 			logFile = nil
+			logOpenedDay = ""
 		}
 		logMu.Unlock()
 	})
@@ -38,10 +39,9 @@ func TestLogRotateByDay(t *testing.T) {
 	if err := SyncLog(path, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(`{"msg":"old-day"}`+"\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(path, yesterday, yesterday); err != nil {
+	slog.Info("old-day")
+	// Keep writing today-stamped mtime; rotation must key off opened day, not mtime.
+	if err := os.Chtimes(path, today, today); err != nil {
 		t.Fatal(err)
 	}
 
@@ -82,6 +82,7 @@ func TestLogPurgeOlderThanKeepDays(t *testing.T) {
 		if logFile != nil {
 			_ = logFile.Close()
 			logFile = nil
+			logOpenedDay = ""
 		}
 		logMu.Unlock()
 	})
@@ -111,29 +112,21 @@ func TestLogPurgeOlderThanKeepDays(t *testing.T) {
 	}
 }
 
-func TestStreamLogWriter(t *testing.T) {
-	var buf bytes.Buffer
-	writer := &StreamLogWriter{
-		streamID: "test-stream",
-		writer:   &buf,
+func TestApplyLogEnvDefaultsText(t *testing.T) {
+	t.Setenv("LOG_LEVEL", "")
+	t.Setenv("LOG_FORMAT", "")
+	logLevelName, logFormatName = "info", "text"
+	ApplyLogEnv()
+	if parseLogFormat(logFormatName) != "text" {
+		t.Fatal("default format should be text")
 	}
-
-	testData := []byte("test log line\nanother line\n")
-	n, err := writer.Write(testData)
-	if err != nil {
-		t.Fatalf("Write failed: %v", err)
+	t.Setenv("LOG_FORMAT", "json")
+	t.Setenv("LOG_LEVEL", "debug")
+	ApplyLogEnv()
+	if logFormatName != "json" || parseLogLevel(logLevelName) != slog.LevelDebug {
+		t.Fatalf("got format=%q level=%q", logFormatName, logLevelName)
 	}
-
-	if n != len(testData) {
-		t.Errorf("expected to write %d bytes, got %d", len(testData), n)
-	}
-
-	output := buf.String()
-	if output == "" {
-		t.Error("expected output to contain log lines")
-	}
-
-	if !strings.Contains(output, "test-stream") {
-		t.Error("expected output to contain stream ID")
+	if !strings.EqualFold(logLevelName, "debug") {
+		t.Fatal(logLevelName)
 	}
 }

@@ -86,9 +86,9 @@ func (w *StreamWorker) runOnce() (time.Duration, error) {
 
 	slog.Info("starting relay", "stream_id", w.cfg.ID)
 	started := time.Now()
-	setStreamUp(w.cfg.ID, true)
 	err := relayOnce(ctx, w.cfg.ID, w.cfg.Src, w.cfg.Dst)
 	setStreamUp(w.cfg.ID, false)
+	setBehindSeconds(w.cfg.ID, 0)
 
 	w.mu.Lock()
 	w.cancel = nil
@@ -109,8 +109,14 @@ func (w *StreamWorker) startLoop() {
 			return
 		}
 		incRelayRestarts(w.cfg.ID)
+		// Healthy run resets before sleep so reconnect is 1s, not a stale 30s.
+		if ran >= connectedMin {
+			backoff = minRetry
+		}
 		exitAttrs := []any{"stream_id", w.cfg.ID, "retry_in", backoff.String()}
-		exitAttrs = append(exitAttrs, probePull(w.cfg.Src).logAttrs()...)
+		if !w.stoppedRequested() {
+			exitAttrs = append(exitAttrs, probePull(w.cfg.Src).logAttrs()...)
+		}
 		if err != nil {
 			slog.Error("relay exited", append([]any{"error", err}, exitAttrs...)...)
 		} else {

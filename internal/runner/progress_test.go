@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -26,9 +27,7 @@ func TestPaceWarnsWhenSourceFallsBehind(t *testing.T) {
 	var i int
 	p := &paceTracker{
 		streamID: "cam-1",
-		probe: func() pullNet {
-			return pullNet{host: "src.example:1935", ip: "203.0.113.5", resolve: 4 * time.Millisecond, dial: 18 * time.Millisecond, resolved: true, dialed: true}
-		},
+		probe:    func() pullNet { return pullNet{} },
 		now: func() time.Time {
 			ts := times[i]
 			if i < len(times)-1 {
@@ -40,7 +39,7 @@ func TestPaceWarnsWhenSourceFallsBehind(t *testing.T) {
 	p.note(pts[0])
 	p.note(pts[1])
 	out := buf.String()
-	if !strings.Contains(out, "source lagging") || !strings.Contains(out, "cam-1") || !strings.Contains(out, "behind_s=10.0") || !strings.Contains(out, "dial_ms=18") {
+	if !strings.Contains(out, "source lagging") || !strings.Contains(out, "cam-1") || !strings.Contains(out, "behind_s=10.0") {
 		t.Fatalf("log:\n%s", out)
 	}
 }
@@ -67,18 +66,40 @@ func TestPaceIgnoresHugePTSJump(t *testing.T) {
 	}
 }
 
-func TestPacePullNetworkWarnsWhenDialIsSlow(t *testing.T) {
-	var buf bytes.Buffer
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func TestPacePullNetworkWarnsAsync(t *testing.T) {
+	var buf syncBuffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
+	probed := make(chan struct{}, 1)
 	base := time.Now()
 	times := []time.Time{base, base.Add(statsPeriod)}
 	var i int
 	p := &paceTracker{
 		streamID: "cam-1",
 		probe: func() pullNet {
+			select {
+			case probed <- struct{}{}:
+			default:
+			}
 			return pullNet{host: "src.example:1935", ip: "203.0.113.8", resolve: 5 * time.Millisecond, dial: netWarn, resolved: true, dialed: true}
 		},
 		now: func() time.Time {
@@ -91,8 +112,20 @@ func TestPacePullNetworkWarnsWhenDialIsSlow(t *testing.T) {
 	}
 	p.note(0)
 	p.note(statsPeriod)
-	out := buf.String()
-	if !strings.Contains(out, "pull network") || !strings.Contains(out, "dial_ms=300") {
-		t.Fatalf("log:\n%s", out)
+	select {
+	case <-probed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe was not called")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		out := buf.String()
+		if strings.Contains(out, "pull network") && strings.Contains(out, "dial_ms=300") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("log:\n%s", out)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

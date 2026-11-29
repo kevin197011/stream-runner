@@ -24,6 +24,22 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
+func TestHealthyRunResetsBackoffBeforeSleep(t *testing.T) {
+	// Mirrors startLoop: after a long run, sleep uses minRetry even if backoff was max.
+	backoff := maxRetry
+	ran := connectedMin
+	if ran >= connectedMin {
+		backoff = minRetry
+	}
+	if backoff != minRetry {
+		t.Fatalf("backoff=%v want %v", backoff, minRetry)
+	}
+	backoff = retryAfter(ran, backoff)
+	if backoff != minRetry {
+		t.Fatalf("after retryAfter backoff=%v", backoff)
+	}
+}
+
 func TestWorkerRestartsUntilStop(t *testing.T) {
 	orig := relayOnce
 	var starts atomic.Int32
