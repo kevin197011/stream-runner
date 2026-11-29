@@ -23,7 +23,7 @@
 | FR-SR-02 | 自动重连        | relay 退出后重拉；短跑失败退避 1s→30s；连续播放 ≥20s 后再断则 1s 重拉                                                                                                          |
 | FR-SR-03 | 配置热重载      | `SIGHUP` / `systemctl reload`：停删改、启新增、换 src/dst；坏配置不改现网 worker                                                                                               |
 | FR-SR-04 | 日志            | 写 `stream.log`；`LOG_LEVEL`（默认 info）+ `LOG_FORMAT`（`text`\|`json`，默认 **text**，对齐 kkcore）；relay 错误/节奏告警带 stream id                                         |
-| FR-SR-05 | 日志轮转        | 按**打开日**跨本地日历日将 `stream.log` 归档为 `stream.log.YYYY-MM-DD`；默认保留 30 天；启动与每分钟检查                                                                       |
+| FR-SR-05 | 日志轮转        | 按**打开日**跨本地日历日归档为 `stream.log.YYYY-MM-DD.gz`（gzip）；默认保留 30 天；启动与每分钟检查；清理含 `.gz` 与旧明文归档                                                 |
 | FR-SR-06 | 源节奏观测      | 用媒体 PTS 相对墙钟算 `behind_s` / 近似 `speed`；落后打 `source lagging`；慢握手异步打 `pull network`（不堵 remux）                                                            |
 | FR-SR-07 | systemd 打包    | deb/rpm 安装二进制、配置模板、unit；首次安装生成 `/etc` 配置且不覆盖已有                                                                                                       |
 | FR-SR-08 | Prometheus 指标 | 默认 `METRICS_ADDR=:9108` 暴露 `/metrics`；空字符串关闭；含 `stream_up` / `relay_restarts_total` / `behind_seconds`（按 `stream_id`）及 Go/process collector；流删除时清 label |
@@ -111,6 +111,11 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 ## 开发进度记录
 
 ### 2026-11-29
+
+- **做了什么**：轮转归档自动 gzip → `stream.log.YYYY-MM-DD.gz`；purge 识别 `.gz` / 旧明文
+- **决策**：stdlib `compress/gzip`；不引外部工具；轮转后删明文
+- **验证**：`go test -race -count=1 ./internal/runner/ -run 'Log'`
+- **遗留**：现网需发版后才生效
 
 - **做了什么**：日志对齐 kk-aiops（`LOG_LEVEL`/`LOG_FORMAT`，默认 text）；按打开日轮转；健康长跑后退避先复位再 sleep；Dial/握手/写 deadline；`stream_up` 在 relaying 后置 1；pace probe 异步；并行 Stop；信号缓冲 4；`behind` 断流清零；metrics `ReadHeaderTimeout`
 - **决策**：不引入 kkcore 依赖，只对齐 env 名与 slog text/json 默认；轮转以 openedDay 为准（mtime 会被持续写入刷成「今天」）

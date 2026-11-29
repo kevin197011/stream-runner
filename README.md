@@ -135,7 +135,7 @@ sudo kill -HUP $(cat /var/run/stream-runner.pid)
 ### 日志位置
 
 - 主日志文件：`/var/log/stream-runner/stream.log`
-- 轮转日志：`/var/log/stream-runner/stream.log.YYYY-MM-DD`（默认保留 30 天）
+- 轮转日志：`/var/log/stream-runner/stream.log.YYYY-MM-DD.gz`（gzip，默认保留 30 天）
 
 ### 日志格式
 
@@ -147,8 +147,8 @@ sudo kill -HUP $(cat /var/run/stream-runner.pid)
 
 ### 日志轮转
 
-- 按**打开日**跨本地日历日：改名为 `stream.log.YYYY-MM-DD` 并重新打开（不依赖 mtime）
-- 默认保留最近 30 天（`LogKeepDays`）
+- 按**打开日**跨本地日历日：归档为 `stream.log.YYYY-MM-DD.gz` 并重新打开（不依赖 mtime）
+- 默认保留最近 30 天（`LogKeepDays`）；过期 `.gz` / 旧明文一并删
 - 每分钟检查；启动时也会检查并清理过期文件
 
 ## 信号处理

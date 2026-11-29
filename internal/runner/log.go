@@ -6,7 +6,9 @@
 package runner
 
 import (
+	"compress/gzip"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -83,7 +85,50 @@ func newLogHandler(w *os.File) slog.Handler {
 	return slog.NewTextHandler(w, opts)
 }
 
-// rotateIfNewDay renames path to path.YYYY-MM-DD when openedDay is before today.
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// gzipFile writes path.gz from path, then removes path.
+func gzipFile(path string) error {
+	in, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	gzPath := path + ".gz"
+	out, err := os.OpenFile(gzPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	zw := gzip.NewWriter(out)
+	zw.Name = filepath.Base(path)
+	if _, err := io.Copy(zw, in); err != nil {
+		_ = zw.Close()
+		_ = out.Close()
+		_ = os.Remove(gzPath)
+		return err
+	}
+	if err := zw.Close(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(gzPath)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(gzPath)
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return nil
+}
+
+// rotateIfNewDay renames path to path.YYYY-MM-DD.gz when openedDay is before today.
 // openedDay empty falls back to file mod-day (first open / legacy).
 func rotateIfNewDay(path, openedDay string, now time.Time) (bool, error) {
 	info, err := os.Stat(path)
@@ -102,17 +147,28 @@ func rotateIfNewDay(path, openedDay string, now time.Time) (bool, error) {
 		return false, nil
 	}
 	dest := path + "." + fileDay
-	if _, err := os.Stat(dest); err == nil {
-		if err := os.Remove(dest); err != nil {
-			return false, fmt.Errorf("remove existing %s: %w", dest, err)
-		}
-	} else if err != nil && !os.IsNotExist(err) {
-		return false, err
+	if err := removeIfExists(dest); err != nil {
+		return false, fmt.Errorf("remove existing %s: %w", dest, err)
+	}
+	if err := removeIfExists(dest + ".gz"); err != nil {
+		return false, fmt.Errorf("remove existing %s.gz: %w", dest, err)
 	}
 	if err := os.Rename(path, dest); err != nil {
 		return false, fmt.Errorf("rename %s: %w", path, err)
 	}
+	if err := gzipFile(dest); err != nil {
+		return false, fmt.Errorf("gzip %s: %w", dest, err)
+	}
 	return true, nil
+}
+
+// archiveDaySuffix returns YYYY-MM-DD from stream.log.YYYY-MM-DD or .YYYY-MM-DD.gz.
+func archiveDaySuffix(suffix string) (string, bool) {
+	suffix = strings.TrimSuffix(suffix, ".gz")
+	if _, err := time.ParseInLocation("2006-01-02", suffix, time.Local); err != nil {
+		return "", false
+	}
+	return suffix, true
 }
 
 // purgeOldLogs deletes dated rotates older than keepDays and legacy size-based .N files.
@@ -141,7 +197,11 @@ func purgeOldLogs(path string, keepDays int, now time.Time) error {
 			}
 			continue
 		}
-		day, err := time.ParseInLocation("2006-01-02", suffix, time.Local)
+		dayStr, ok := archiveDaySuffix(suffix)
+		if !ok {
+			continue
+		}
+		day, err := time.ParseInLocation("2006-01-02", dayStr, time.Local)
 		if err != nil {
 			continue
 		}
