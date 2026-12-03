@@ -55,7 +55,8 @@ func TestWorkerRestartsUntilStop(t *testing.T) {
 
 	w := &StreamWorker{cfg: StreamConfig{ID: "t", Src: "rtmp://a/live/x", Dst: "rtmp://b/live/x"}}
 	w.Start()
-	deadline := time.Now().Add(4 * time.Second)
+	// Short run → publishSettleShort (2s) + minRetry (1s) before second start.
+	deadline := time.Now().Add(8 * time.Second)
 	for starts.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -74,7 +75,7 @@ func TestWorkerRestartsUntilStop(t *testing.T) {
 		t.Fatal("Stop hung")
 	}
 	got := starts.Load()
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(publishSettleShort + minRetry + 200*time.Millisecond)
 	if starts.Load() != got {
 		t.Fatalf("worker restarted after Stop: %d -> %d", got, starts.Load())
 	}

@@ -35,6 +35,11 @@ var (
 		Name: "stream_runner_behind_seconds",
 		Help: "How far media time lags wall time for the live pull (seconds)",
 	}, []string{"stream_id"})
+
+	bitstreamFaults = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "stream_runner_bitstream_faults_total",
+		Help: "Times the relay exited because outbound video NALUs looked corrupt",
+	}, []string{"stream_id"})
 )
 
 func init() {
@@ -44,6 +49,7 @@ func init() {
 		streamUp,
 		relayRestarts,
 		behindSeconds,
+		bitstreamFaults,
 	)
 }
 
@@ -94,9 +100,14 @@ func setBehindSeconds(streamID string, seconds float64) {
 	behindSeconds.WithLabelValues(streamID).Set(seconds)
 }
 
+func incBitstreamFaults(streamID string) {
+	bitstreamFaults.WithLabelValues(streamID).Inc()
+}
+
 // deleteStreamMetrics drops per-stream series so removed ids do not leak labels.
 func deleteStreamMetrics(streamID string) {
 	streamUp.DeleteLabelValues(streamID)
 	relayRestarts.DeleteLabelValues(streamID)
 	behindSeconds.DeleteLabelValues(streamID)
+	bitstreamFaults.DeleteLabelValues(streamID)
 }

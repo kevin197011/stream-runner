@@ -7,6 +7,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -133,6 +134,10 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 		if err == nil {
 			return
 		}
+		if errors.Is(err, errBitstreamFault) {
+			incBitstreamFaults(streamID)
+			slog.Error("bitstream fault, reconnecting", "stream_id", streamID, "error", err)
+		}
 		writeErr.CompareAndSwap(nil, &err)
 		player.Close()
 		publisher.Close()
@@ -141,7 +146,8 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 		_ = pubConn.SetWriteDeadline(time.Now().Add(rwTimeout))
 		fail(write())
 	}
-	if err := wireTracks(reader, writer, pace, writeFail); err != nil {
+	gate := newMediaGate(tracksNeedRAP(reader.Tracks()))
+	if err := wireTracks(streamID, reader, writer, pace, gate, writeFail, fail); err != nil {
 		return err
 	}
 
@@ -165,61 +171,111 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 	}
 }
 
+func tracksNeedRAP(tracks []*gortmplib.Track) bool {
+	for _, track := range tracks {
+		switch track.Codec.(type) {
+		case *codecs.H264, *codecs.H265:
+			return true
+		}
+	}
+	return false
+}
+
 func wireTracks(
+	streamID string,
 	reader *gortmplib.Reader,
 	writer *gortmplib.Writer,
 	pace *paceTracker,
+	gate *mediaGate,
 	writeFail func(func() error),
+	fail func(error),
 ) error {
+	noteGateOpen := func(wasClosed bool) {
+		if wasClosed && gate.opened() {
+			slog.Info("keyframe gate open", "stream_id", streamID)
+		}
+	}
+	gatedWrite := func(write func() error) {
+		if !gate.opened() {
+			return
+		}
+		writeFail(write)
+	}
 	for _, track := range reader.Tracks() {
 		switch track.Codec.(type) {
 		case *codecs.AV1:
 			reader.OnDataAV1(track, func(pts time.Duration, tu [][]byte) {
 				pace.note(pts)
+				wasClosed := !gate.opened()
+				_ = gate.acceptOtherVideo()
+				noteGateOpen(wasClosed)
 				writeFail(func() error { return writer.WriteAV1(track, pts, tu) })
 			})
 		case *codecs.VP9:
 			reader.OnDataVP9(track, func(pts time.Duration, frame []byte) {
 				pace.note(pts)
+				wasClosed := !gate.opened()
+				_ = gate.acceptOtherVideo()
+				noteGateOpen(wasClosed)
 				writeFail(func() error { return writer.WriteVP9(track, pts, frame) })
 			})
 		case *codecs.H265:
 			reader.OnDataH265(track, func(pts, dts time.Duration, au [][]byte) {
 				pace.note(pts)
+				wasClosed := !gate.opened()
+				ok, err := gate.acceptH265(au)
+				if err != nil {
+					fail(err)
+					return
+				}
+				if !ok {
+					return
+				}
+				noteGateOpen(wasClosed)
 				writeFail(func() error { return writer.WriteH265(track, pts, dts, au) })
 			})
 		case *codecs.H264:
 			reader.OnDataH264(track, func(pts, dts time.Duration, au [][]byte) {
 				pace.note(pts)
+				wasClosed := !gate.opened()
+				ok, err := gate.acceptH264(au)
+				if err != nil {
+					fail(err)
+					return
+				}
+				if !ok {
+					return
+				}
+				noteGateOpen(wasClosed)
 				writeFail(func() error { return writer.WriteH264(track, pts, dts, au) })
 			})
 		case *codecs.Opus:
 			reader.OnDataOpus(track, func(pts time.Duration, packet []byte) {
-				writeFail(func() error { return writer.WriteOpus(track, pts, packet) })
+				gatedWrite(func() error { return writer.WriteOpus(track, pts, packet) })
 			})
 		case *codecs.FLAC:
 			reader.OnDataFLAC(track, func(pts time.Duration, frame []byte) {
-				writeFail(func() error { return writer.WriteFLAC(track, pts, frame) })
+				gatedWrite(func() error { return writer.WriteFLAC(track, pts, frame) })
 			})
 		case *codecs.MPEG4Audio:
 			reader.OnDataMPEG4Audio(track, func(pts time.Duration, au []byte) {
-				writeFail(func() error { return writer.WriteMPEG4Audio(track, pts, au) })
+				gatedWrite(func() error { return writer.WriteMPEG4Audio(track, pts, au) })
 			})
 		case *codecs.MPEG1Audio:
 			reader.OnDataMPEG1Audio(track, func(pts time.Duration, frame []byte) {
-				writeFail(func() error { return writer.WriteMPEG1Audio(track, pts, frame) })
+				gatedWrite(func() error { return writer.WriteMPEG1Audio(track, pts, frame) })
 			})
 		case *codecs.AC3:
 			reader.OnDataAC3(track, func(pts time.Duration, frame []byte) {
-				writeFail(func() error { return writer.WriteAC3(track, pts, frame) })
+				gatedWrite(func() error { return writer.WriteAC3(track, pts, frame) })
 			})
 		case *codecs.G711:
 			reader.OnDataG711(track, func(pts time.Duration, samples []byte) {
-				writeFail(func() error { return writer.WriteG711(track, pts, samples) })
+				gatedWrite(func() error { return writer.WriteG711(track, pts, samples) })
 			})
 		case *codecs.LPCM:
 			reader.OnDataLPCM(track, func(pts time.Duration, samples []byte) {
-				writeFail(func() error { return writer.WriteLPCM(track, pts, samples) })
+				gatedWrite(func() error { return writer.WriteLPCM(track, pts, samples) })
 			})
 		default:
 			return fmt.Errorf("unsupported codec %T", track.Codec)

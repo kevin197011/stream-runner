@@ -19,7 +19,18 @@ const (
 	// timeout and must count as a short run so backoff keeps growing.
 	connectedMin = 20 * time.Second
 	rwTimeout    = 10 * time.Second
+	// publishSettle* pause before republish so SRS can drop the prior publisher
+	// (zombie sessions were observed to keep kbps while decoding as black).
+	publishSettleHealthy = 500 * time.Millisecond
+	publishSettleShort   = 2 * time.Second
 )
+
+func publishSettle(ran time.Duration) time.Duration {
+	if ran >= connectedMin {
+		return publishSettleHealthy
+	}
+	return publishSettleShort
+}
 
 // StreamWorker runs one RTMP remux until Stop.
 // The loop exits only when stop is closed. relay errors retry.
@@ -113,7 +124,12 @@ func (w *StreamWorker) startLoop() {
 		if ran >= connectedMin {
 			backoff = minRetry
 		}
-		exitAttrs := []any{"stream_id", w.cfg.ID, "retry_in", backoff.String()}
+		settle := publishSettle(ran)
+		exitAttrs := []any{
+			"stream_id", w.cfg.ID,
+			"settle", settle.String(),
+			"retry_in", backoff.String(),
+		}
 		if !w.stoppedRequested() {
 			exitAttrs = append(exitAttrs, probePull(w.cfg.Src).logAttrs()...)
 		}
@@ -121,6 +137,9 @@ func (w *StreamWorker) startLoop() {
 			slog.Error("relay exited", append([]any{"error", err}, exitAttrs...)...)
 		} else {
 			slog.Info("relay exited", exitAttrs...)
+		}
+		if !w.sleepOrStop(settle) {
+			return
 		}
 		if !w.sleepOrStop(backoff) {
 			return

@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/bluenviron/gortmplib v1.0.6
+	github.com/bluenviron/mediacommon/v2 v2.10.0
 	github.com/prometheus/client_golang v1.25.0
 	gopkg.in/yaml.v3 v3.0.1
 )
@@ -11,7 +12,6 @@ require (
 require (
 	github.com/abema/go-mp4 v1.7.4 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
-	github.com/bluenviron/mediacommon/v2 v2.10.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect

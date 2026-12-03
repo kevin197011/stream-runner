@@ -38,6 +38,7 @@ func TestMetricsExposeAndDelete(t *testing.T) {
 	setStreamUp(id, true)
 	incRelayRestarts(id)
 	setBehindSeconds(id, 1.5)
+	incBitstreamFaults(id)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
@@ -48,6 +49,7 @@ func TestMetricsExposeAndDelete(t *testing.T) {
 		`stream_runner_stream_up{stream_id="metrics-test-stream"} 1`,
 		`stream_runner_relay_restarts_total{stream_id="metrics-test-stream"} 1`,
 		`stream_runner_behind_seconds{stream_id="metrics-test-stream"} 1.5`,
+		`stream_runner_bitstream_faults_total{stream_id="metrics-test-stream"} 1`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in:\n%s", want, out)
