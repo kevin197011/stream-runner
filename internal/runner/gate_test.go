@@ -66,10 +66,7 @@ func TestValidateH264AU(t *testing.T) {
 }
 
 func TestPublishSettle(t *testing.T) {
-	if d := publishSettle(connectedMin); d != publishSettleHealthy {
-		t.Fatalf("healthy settle=%v", d)
-	}
-	if d := publishSettle(connectedMin - 1); d != publishSettleShort {
-		t.Fatalf("short settle=%v", d)
+	if d := publishSettle(); d != publishSettleDuration {
+		t.Fatalf("settle=%v want %v", d, publishSettleDuration)
 	}
 }

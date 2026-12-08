@@ -7,7 +7,7 @@
 - 多路 RTMP remux（纯 Go gortmplib，无 ffmpeg）
 - 自动重连：短失败 1s→30s 退避；连续播放 ≥20s 后再断则 1s 重拉
 - H264/H265：等首个随机访问帧再转发；连续非法 NAL 头则断流重拉（防黑屏坏码流）
-- 重连前 settle（短跑 2s / 长跑 0.5s），降低 SRS 僵尸 publish
+- 重连前 settle 5s，降低 SRS 僵尸 publish
 - SIGHUP / `systemctl reload` 热重载配置
 - 服务日志按日轮转（默认 text，`LOG_FORMAT=json` 可选；保留 30 天）
 - systemd 打包（deb/rpm）+ PID 管理

@@ -20,7 +20,7 @@
 | 编号     | 需求            | 验收标准                                                                                                                                                                       |
 | -------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | FR-SR-01 | 多路流并发      | `streams.yml` 中多条 `id/src/dst` 各自独立 relay goroutine                                                                                                                     |
-| FR-SR-02 | 自动重连        | relay 退出后重拉；短跑失败退避 1s→30s；连续播放 ≥20s 后再断则 1s 重拉                                                                                                          |
+| FR-SR-02 | 自动重连        | relay 退出后重拉；关 publish 后 **settle 5s** 再退避重推（降 SRS 僵尸 publisher / DVR 空 `.tmp`）；短跑失败退避 1s→30s；连续播放 ≥20s 后再断则 1s 重拉                         |
 | FR-SR-03 | 配置热重载      | `SIGHUP` / `systemctl reload`：停删改、启新增、换 src/dst；坏配置不改现网 worker                                                                                               |
 | FR-SR-04 | 日志            | 写 `stream.log`；`LOG_LEVEL`（默认 info）+ `LOG_FORMAT`（`text`\|`json`，默认 **text**，对齐 kkcore）；relay 错误/节奏告警带 stream id                                         |
 | FR-SR-05 | 日志轮转        | 按**打开日**跨本地日历日归档为 `stream.log.YYYY-MM-DD.gz`（gzip）；默认保留 30 天；启动与每分钟检查；清理含 `.gz` 与旧明文归档                                                 |
@@ -97,6 +97,7 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 
 | 版本  | 日期       | 说明                                                                                           |
 | ----- | ---------- | ---------------------------------------------------------------------------------------------- |
+| 1.0.8 | 2026-12-08 | 重连前 `publishSettle` 统一 **5s**（原短跑 2s / 长跑 0.5s），降低 SRS DVR 空 `.tmp` 粘住       |
 | 1.1.1 | 2026-11-29 | 日志对齐 kk-aiops；轮转/退避/握手超时/并行停流等可靠性修复                                     |
 | 1.1.0 | 2026-11-23 | 原生 gortmplib remux，去掉 ffmpeg 运行时依赖；指标 `relay_restarts_total`                      |
 | 1.0.0 | 2025       | 初版多路拉流、热重载、打包                                                                     |
@@ -109,6 +110,13 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 | —     | 2026-11-11 | 修复 Release：不再 chmod 已删除的 packaging/；module 路径 github.com/kevin197011/stream-runner |
 
 ## 开发进度记录
+
+### 2026-12-08
+
+- **做了什么**：`publishSettleDuration=5s`（FR-SR-02）；FN `10.173.42.8` A012 源超时重连后 DVR 48B `.tmp` 粘住，人手 restart 可恢复
+- **决策**：先拉长 settle；DVR stall 自动检测另开；不引入第二套健康信号
+- **验证**：`go test ./internal/runner/ -count=1`（22 pass）
+- **遗留**：发版 `v1.0.8` → 现网 42.8 / 41.5 `SR_VERSION=v1.0.8` deploy
 
 ### 2026-11-29
 

@@ -19,17 +19,13 @@ const (
 	// timeout and must count as a short run so backoff keeps growing.
 	connectedMin = 20 * time.Second
 	rwTimeout    = 10 * time.Second
-	// publishSettle* pause before republish so SRS can drop the prior publisher
+	// publishSettle pause before republish so SRS can drop the prior publisher
 	// (zombie sessions were observed to keep kbps while decoding as black).
-	publishSettleHealthy = 500 * time.Millisecond
-	publishSettleShort   = 2 * time.Second
+	publishSettleDuration = 5 * time.Second
 )
 
-func publishSettle(ran time.Duration) time.Duration {
-	if ran >= connectedMin {
-		return publishSettleHealthy
-	}
-	return publishSettleShort
+func publishSettle() time.Duration {
+	return publishSettleDuration
 }
 
 // StreamWorker runs one RTMP remux until Stop.
@@ -124,7 +120,7 @@ func (w *StreamWorker) startLoop() {
 		if ran >= connectedMin {
 			backoff = minRetry
 		}
-		settle := publishSettle(ran)
+		settle := publishSettle()
 		exitAttrs := []any{
 			"stream_id", w.cfg.ID,
 			"settle", settle.String(),
