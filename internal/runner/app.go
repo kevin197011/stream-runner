@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 )
 
 // AppState is the set of live workers.
@@ -80,11 +81,15 @@ func ReloadConfig(state *AppState) error {
 	}
 	wg.Wait()
 
+	n := 0
 	for _, c := range changes {
-		if c.start != nil {
-			slog.Info("starting stream", "stream_id", c.id)
-			c.start.Start()
+		if c.start == nil {
+			continue
 		}
+		c.start.startDelay = time.Duration(n) * startStaggerDuration
+		n++
+		slog.Info("starting stream", "stream_id", c.id, "start_delay", c.start.startDelay.String())
+		c.start.Start()
 	}
 	return nil
 }

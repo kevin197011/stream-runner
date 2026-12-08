@@ -31,11 +31,12 @@ func publishSettle() time.Duration {
 // StreamWorker runs one RTMP remux until Stop.
 // The loop exits only when stop is closed. relay errors retry.
 type StreamWorker struct {
-	cfg     StreamConfig
-	cancel  context.CancelFunc
-	stop    chan struct{}
-	stopped chan struct{}
-	mu      sync.Mutex
+	cfg        StreamConfig
+	startDelay time.Duration // one-shot delay before first relay (reload/boot stagger)
+	cancel     context.CancelFunc
+	stop       chan struct{}
+	stopped    chan struct{}
+	mu         sync.Mutex
 }
 
 func retryAfter(ran, current time.Duration) time.Duration {
@@ -106,6 +107,13 @@ func (w *StreamWorker) runOnce() (time.Duration, error) {
 // startLoop pulls the stream again after every relay exit until Stop.
 func (w *StreamWorker) startLoop() {
 	defer close(w.stopped)
+	if w.startDelay > 0 {
+		delay := w.startDelay
+		w.startDelay = 0
+		if !w.sleepOrStop(delay) {
+			return
+		}
+	}
 	backoff := minRetry
 	for {
 		if w.stoppedRequested() {

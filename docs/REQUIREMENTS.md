@@ -19,9 +19,9 @@
 
 | 编号     | 需求            | 验收标准                                                                                                                                                                       |
 | -------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| FR-SR-01 | 多路流并发      | `streams.yml` 中多条 `id/src/dst` 各自独立 relay goroutine                                                                                                                     |
-| FR-SR-02 | 自动重连        | relay 退出后重拉；关 publish 后 **settle 5s** 再退避重推（降 SRS 僵尸 publisher / DVR 空 `.tmp`）；短跑失败退避 1s→30s；连续播放 ≥20s 后再断则 1s 重拉                         |
-| FR-SR-03 | 配置热重载      | `SIGHUP` / `systemctl reload`：停删改、启新增、换 src/dst；坏配置不改现网 worker                                                                                               |
+| FR-SR-01 | 多路流并发      | `streams.yml` 中多条 `id/src/dst` 各自独立 relay goroutine；**启动/热重载**按序 stagger（默认 500ms）再进首拉                                                                  |
+| FR-SR-02 | 自动重连        | relay 退出后重拉；关 publish 后 **settle 5s** 再退避重推；全进程 **publish 握手间隔 ≥1s**（防重叠推流）；短跑失败退避 1s→30s；连续播放 ≥20s 后再断则 1s 重拉                   |
+| FR-SR-03 | 配置热重载      | `SIGHUP` / `systemctl reload`：停删改、启新增、换 src/dst；坏配置不改现网 worker；新增/替换 worker 带 stagger                                                                  |
 | FR-SR-04 | 日志            | 写 `stream.log`；`LOG_LEVEL`（默认 info）+ `LOG_FORMAT`（`text`\|`json`，默认 **text**，对齐 kkcore）；relay 错误/节奏告警带 stream id                                         |
 | FR-SR-05 | 日志轮转        | 按**打开日**跨本地日历日归档为 `stream.log.YYYY-MM-DD.gz`（gzip）；默认保留 30 天；启动与每分钟检查；清理含 `.gz` 与旧明文归档                                                 |
 | FR-SR-06 | 源节奏观测      | 用媒体 PTS 相对墙钟算 `behind_s` / 近似 `speed`；落后打 `source lagging`；慢握手异步打 `pull network`（不堵 remux）                                                            |
@@ -67,16 +67,16 @@ streams:
 
 ## 部署与运维
 
-| 项     | 值                                                                                |
-| ------ | --------------------------------------------------------------------------------- |
-| 二进制 | `/usr/local/bin/stream-runner`                                                    |
-| 配置   | `/etc/stream-runner/streams.yml`                                                  |
-| 模板   | `/usr/share/stream-runner/streams.yml`                                            |
-| unit   | `/etc/systemd/system/stream-runner.service`                                       |
-| 日志   | `/var/log/stream-runner/stream.log`                                               |
-| 打包   | GoReleaser（同 krun）：`v*` tag / workflow_dispatch → Release（tar.gz + deb/rpm） |
-| 安装   | 根目录 `deploy.sh`：落包/解包、写配置、enable/restart；`--uninstall` 停服并卸包   |
-| unit   | `systemd/stream-runner.service`（随 Release 打进 deb/rpm/tar.gz）                 |
+| 项     | 值                                                                                                   |
+| ------ | ---------------------------------------------------------------------------------------------------- |
+| 二进制 | `/usr/local/bin/stream-runner`                                                                       |
+| 配置   | `/etc/stream-runner/streams.yml`                                                                     |
+| 模板   | `/usr/share/stream-runner/streams.yml`                                                               |
+| unit   | `/etc/systemd/system/stream-runner.service`                                                          |
+| 日志   | `/var/log/stream-runner/stream.log`                                                                  |
+| 打包   | GoReleaser（同 krun）：`v*` tag / workflow_dispatch → Release（tar.gz + deb/rpm）                    |
+| 安装   | 根目录 `deploy.sh`：先 **stop** 再落包/解包、写配置、enable/**start 一次**；`--uninstall` 停服并卸包 |
+| unit   | `systemd/stream-runner.service`（`RestartSec=10`；随 Release 打进 deb/rpm/tar.gz）                   |
 
 ## 安全与已知风险
 
@@ -95,23 +95,29 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 
 ## 变更记录
 
-| 版本  | 日期       | 说明                                                                                           |
-| ----- | ---------- | ---------------------------------------------------------------------------------------------- |
-| 1.0.8 | 2026-12-08 | 重连前 `publishSettle` 统一 **5s**（原短跑 2s / 长跑 0.5s），降低 SRS DVR 空 `.tmp` 粘住       |
-| 1.1.1 | 2026-11-29 | 日志对齐 kk-aiops；轮转/退避/握手超时/并行停流等可靠性修复                                     |
-| 1.1.0 | 2026-11-23 | 原生 gortmplib remux，去掉 ffmpeg 运行时依赖；指标 `relay_restarts_total`                      |
-| 1.0.0 | 2025       | 初版多路拉流、热重载、打包                                                                     |
-| —     | 2026-11-11 | 代码布局改为 `cmd/` + `internal/runner`；配置与 unit 落盘到仓库                                |
-| —     | 2026-11-11 | 日志改为按日轮转，默认保留 30 天                                                               |
-| —     | 2026-11-11 | 构建基线升到 Go 1.27（当前稳定版 1.27.4）                                                      |
-| —     | 2026-11-11 | 删除 `scripts/`；deb/rpm 仅由 GitHub Release 产出                                              |
-| —     | 2026-11-11 | 采用 GoReleaser（对齐 krun）                                                                   |
-| —     | 2026-11-11 | `deploy.sh` 一键安装/卸载                                                                      |
-| —     | 2026-11-11 | 修复 Release：不再 chmod 已删除的 packaging/；module 路径 github.com/kevin197011/stream-runner |
+| 版本  | 日期       | 说明                                                                                             |
+| ----- | ---------- | ------------------------------------------------------------------------------------------------ |
+| 1.0.9 | 2026-12-08 | 全局 publish 握手间隔 1s + 启动/热重载 stagger 500ms；deploy 先 stop 再单次 start；RestartSec=10 |
+| 1.0.8 | 2026-12-08 | 重连前 `publishSettle` 统一 **5s**（原短跑 2s / 长跑 0.5s），降低 SRS DVR 空 `.tmp` 粘住         |
+| 1.1.1 | 2026-11-29 | 日志对齐 kk-aiops；轮转/退避/握手超时/并行停流等可靠性修复                                       |
+| 1.1.0 | 2026-11-23 | 原生 gortmplib remux，去掉 ffmpeg 运行时依赖；指标 `relay_restarts_total`                        |
+| 1.0.0 | 2025       | 初版多路拉流、热重载、打包                                                                       |
+| —     | 2026-11-11 | 代码布局改为 `cmd/` + `internal/runner`；配置与 unit 落盘到仓库                                  |
+| —     | 2026-11-11 | 日志改为按日轮转，默认保留 30 天                                                                 |
+| —     | 2026-11-11 | 构建基线升到 Go 1.27（当前稳定版 1.27.4）                                                        |
+| —     | 2026-11-11 | 删除 `scripts/`；deb/rpm 仅由 GitHub Release 产出                                                |
+| —     | 2026-11-11 | 采用 GoReleaser（对齐 krun）                                                                     |
+| —     | 2026-11-11 | `deploy.sh` 一键安装/卸载                                                                        |
+| —     | 2026-11-11 | 修复 Release：不再 chmod 已删除的 packaging/；module 路径 github.com/kevin197011/stream-runner   |
 
 ## 开发进度记录
 
 ### 2026-12-08
+
+- **做了什么**：缓解「断/推太猛、重叠 publish」：`waitPublishSlot`（≥1s）+ reload/boot `startDelay` stagger 500ms；`deploy.sh` 升级前 stop、升级后 start 一次；unit `RestartSec=10`（FR-SR-01/02/03）
+- **决策**：不改 settle=5s；不引入健康检测/第二套信号；靠序列化握手与部署单次启停降 SRS 僵尸
+- **验证**：`go test ./internal/runner/ -count=1`（含 `TestWaitPublishSlot*` / `TestWorkerStartDelay*`）
+- **遗留**：发版 `v1.0.9` → 现网 42.8 / 41.5 部署；已粘死的 DVR session 仍需单次 restart 清
 
 - **做了什么**：`publishSettleDuration=5s`（FR-SR-02）；FN `10.173.42.8` A012 源超时重连后 DVR 48B `.tmp` 粘住，人手 restart 可恢复
 - **决策**：先拉长 settle；DVR stall 自动检测另开；不引入第二套健康信号

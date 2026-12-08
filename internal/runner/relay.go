@@ -94,6 +94,9 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 		Publish:     true,
 		DialContext: rtmpDialContext,
 	}
+	if err := waitPublishSlot(ctx); err != nil {
+		return fmt.Errorf("publish slot: %w", err)
+	}
 	pubCtx, cancelPub := context.WithTimeout(ctx, rwTimeout)
 	err = publisher.Initialize(pubCtx)
 	cancelPub()

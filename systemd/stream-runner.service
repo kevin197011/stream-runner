@@ -9,7 +9,8 @@ ExecStart=/usr/local/bin/stream-runner
 # Environment=METRICS_ADDR=
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
-RestartSec=5
+# Longer than publish settle so a crash-loop cannot stack on a still-tearing-down SRS session.
+RestartSec=10
 PIDFile=/var/run/stream-runner.pid
 User=root
 Group=root

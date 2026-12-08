@@ -66,7 +66,16 @@ sr::resolve_version() {
 	echo "$tag"
 }
 
-# Former packaging/postinstall: config template + enable/restart unit.
+# Stop before replacing the binary so systemd Restart=always cannot race a
+# mid-install crash-restart with the explicit start below (double boot storm).
+sr::stop_service() {
+	if systemctl list-unit-files stream-runner.service >/dev/null 2>&1 ||
+		[[ -f "$UNIT" ]]; then
+		systemctl stop stream-runner 2>/dev/null || true
+	fi
+}
+
+# Former packaging/postinstall: config template + enable/start unit once.
 sr::setup_service() {
 	install -d -m 0755 "$CFG_DIR"
 	if [[ ! -e "$CFG" && -e "${CFG}.rpmsave" ]]; then
@@ -77,7 +86,8 @@ sr::setup_service() {
 	fi
 	systemctl daemon-reload || true
 	systemctl enable stream-runner || true
-	systemctl restart stream-runner || true
+	# Prefer start after an explicit stop; restart still works if already inactive.
+	systemctl start stream-runner || systemctl restart stream-runner || true
 	sr::log "service enabled and started"
 	sr::log "Edit ${CFG} then: systemctl reload stream-runner"
 }
@@ -160,6 +170,7 @@ sr::install() {
 	tag="$(sr::resolve_version)"
 	sr::log "Installing stream-runner ${tag} (linux/${arch})"
 
+	sr::stop_service
 	if sr::try_package "$arch" "$tag"; then
 		sr::setup_service
 		return 0
