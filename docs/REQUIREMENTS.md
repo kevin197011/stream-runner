@@ -120,7 +120,7 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 - **决策**：跟 ffmpeg 换 extradata 一样，不另开连接、不拆本路（拆开会空出约 5 秒并可能留下空切片）。`Writer.Initialize` 会再起一个读循环，所以只 `Write` 一条 config。只来一半参数时另一半沿用已锁存的。相同字节不写。H265 扩展头在 gortmplib 里没有 DTS 字段，写出会把时间戳打成 0，所以 H265 仍重连。画面片里没有新参数集（E007 这种）不会自己好
 - **调研**：ffmpeg `flvdec` 把新的 AVC sequence header 收成 `AV_PKT_DATA_NEW_EXTRADATA`，下一包交给 H.264 解码器换 SPS。不做第二路拉流
 - **验证**：`go test ./internal/runner/ -count=1` → 29 pass（`TestApplyH264ParamsRewritesHeader` / `TestApplyH264ParamsKeepsLatchedHalf` / `TestH264ParamChanged` / `TestH265ParamChanged`）
-- **遗留**：发版 `v1.0.10` → 现网 42.8 / 41.5。E007 要靠这次重启才换到新头；之后同连接上新 SPS 会当场重写
+- **遗留**：已发版 `v1.0.10` 并部署 42.8 / 41.5。两机 20 路 `stream_up=1`。FN E007 重启后 ffmpeg 错误行 0。之后同连接上新 SPS 当场重写
 
 ### 2026-12-08
 
