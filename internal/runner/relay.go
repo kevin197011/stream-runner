@@ -141,13 +141,18 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 			incBitstreamFaults(streamID)
 			slog.Error("bitstream fault, reconnecting", "stream_id", streamID, "error", err)
 		}
+		if errors.Is(err, errParamChanged) {
+			slog.Error("parameter set changed, reconnecting", "stream_id", streamID, "error", err)
+		}
 		writeErr.CompareAndSwap(nil, &err)
 		player.Close()
 		publisher.Close()
 	}
-	writeFail := func(write func() error) {
+	writeFail := func(write func() error) error {
 		_ = pubConn.SetWriteDeadline(time.Now().Add(rwTimeout))
-		fail(write())
+		err := write()
+		fail(err)
+		return err
 	}
 	gate := newMediaGate(tracksNeedRAP(reader.Tracks()))
 	if err := wireTracks(streamID, reader, writer, pace, gate, writeFail, fail); err != nil {
@@ -174,6 +179,15 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 	}
 }
 
+func firstVideoTrack(tracks []*gortmplib.Track) *gortmplib.Track {
+	for _, track := range tracks {
+		if track.Codec != nil && track.Codec.IsVideo() {
+			return track
+		}
+	}
+	return nil
+}
+
 func tracksNeedRAP(tracks []*gortmplib.Track) bool {
 	for _, track := range tracks {
 		switch track.Codec.(type) {
@@ -190,7 +204,7 @@ func wireTracks(
 	writer *gortmplib.Writer,
 	pace *paceTracker,
 	gate *mediaGate,
-	writeFail func(func() error),
+	writeFail func(func() error) error,
 	fail func(error),
 ) error {
 	noteGateOpen := func(wasClosed bool) {
@@ -204,8 +218,9 @@ func wireTracks(
 		}
 		writeFail(write)
 	}
+	leadVideo := firstVideoTrack(reader.Tracks())
 	for _, track := range reader.Tracks() {
-		switch track.Codec.(type) {
+		switch codec := track.Codec.(type) {
 		case *codecs.AV1:
 			reader.OnDataAV1(track, func(pts time.Duration, tu [][]byte) {
 				pace.note(pts)
@@ -224,6 +239,11 @@ func wireTracks(
 			})
 		case *codecs.H265:
 			reader.OnDataH265(track, func(pts, dts time.Duration, au [][]byte) {
+				if h265ParamChanged(codec, au) {
+					// shortcut: enhanced H265 headers have no DTS field we can set, reconnect; upgrade when gortmplib exports a timestamped header write.
+					fail(errParamChanged)
+					return
+				}
 				pace.note(pts)
 				wasClosed := !gate.opened()
 				ok, err := gate.acceptH265(au)
@@ -239,6 +259,19 @@ func wireTracks(
 			})
 		case *codecs.H264:
 			reader.OnDataH264(track, func(pts, dts time.Duration, au [][]byte) {
+				if h264ParamChanged(codec, au) {
+					if track != leadVideo {
+						fail(fmt.Errorf("parameter set changed on a secondary video track"))
+						return
+					}
+					if err := writeFail(func() error {
+						_, err := applyH264Params(codec, au, dts, writer.Conn)
+						return err
+					}); err != nil {
+						return
+					}
+					slog.Info("sequence header updated", "stream_id", streamID, "codec", "h264")
+				}
 				pace.note(pts)
 				wasClosed := !gate.opened()
 				ok, err := gate.acceptH264(au)

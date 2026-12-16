@@ -9,6 +9,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/bluenviron/gortmplib/pkg/codecs"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 )
 
@@ -62,6 +63,35 @@ func TestValidateH264AU(t *testing.T) {
 	}
 	if err := validateH264AU([][]byte{{byte(h264.NALUTypeSPS), 0x01}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestH264ParamChanged(t *testing.T) {
+	codec := &codecs.H264{SPS: []byte{0x67, 0x01}, PPS: []byte{0x68, 0x01}}
+	if h264ParamChanged(codec, [][]byte{{byte(h264.NALUTypeNonIDR), 0x11}}) {
+		t.Fatal("slice only")
+	}
+	if h264ParamChanged(codec, [][]byte{{0x67, 0x01}, {0x68, 0x01}}) {
+		t.Fatal("identical parameter sets")
+	}
+	if !h264ParamChanged(codec, [][]byte{{0x67, 0x02}, {byte(h264.NALUTypeIDR), 0x01}}) {
+		t.Fatal("new SPS")
+	}
+	if !h264ParamChanged(codec, [][]byte{{0x68, 0x02}}) {
+		t.Fatal("new PPS")
+	}
+}
+
+func TestH265ParamChanged(t *testing.T) {
+	codec := &codecs.H265{VPS: []byte{0x40, 0x01}, SPS: []byte{0x42, 0x01}, PPS: []byte{0x44, 0x01}}
+	if h265ParamChanged(codec, [][]byte{{0x02, 0x01}}) {
+		t.Fatal("slice only")
+	}
+	if h265ParamChanged(codec, [][]byte{{0x40, 0x01}, {0x42, 0x01}, {0x44, 0x01}}) {
+		t.Fatal("identical parameter sets")
+	}
+	if !h265ParamChanged(codec, [][]byte{{0x42, 0x02}}) {
+		t.Fatal("new SPS")
 	}
 }
 

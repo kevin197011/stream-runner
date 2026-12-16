@@ -17,16 +17,17 @@
 
 ## 功能需求
 
-| 编号     | 需求            | 验收标准                                                                                                                                                                       |
-| -------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| FR-SR-01 | 多路流并发      | `streams.yml` 中多条 `id/src/dst` 各自独立 relay goroutine；**启动/热重载**按序 stagger（默认 500ms）再进首拉                                                                  |
-| FR-SR-02 | 自动重连        | relay 退出后重拉；关 publish 后 **settle 5s** 再退避重推；全进程 **publish 握手间隔 ≥1s**（防重叠推流）；短跑失败退避 1s→30s；连续播放 ≥20s 后再断则 1s 重拉                   |
-| FR-SR-03 | 配置热重载      | `SIGHUP` / `systemctl reload`：停删改、启新增、换 src/dst；坏配置不改现网 worker；新增/替换 worker 带 stagger                                                                  |
-| FR-SR-04 | 日志            | 写 `stream.log`；`LOG_LEVEL`（默认 info）+ `LOG_FORMAT`（`text`\|`json`，默认 **text**，对齐 kkcore）；relay 错误/节奏告警带 stream id                                         |
-| FR-SR-05 | 日志轮转        | 按**打开日**跨本地日历日归档为 `stream.log.YYYY-MM-DD.gz`（gzip）；默认保留 30 天；启动与每分钟检查；清理含 `.gz` 与旧明文归档                                                 |
-| FR-SR-06 | 源节奏观测      | 用媒体 PTS 相对墙钟算 `behind_s` / 近似 `speed`；落后打 `source lagging`；慢握手异步打 `pull network`（不堵 remux）                                                            |
-| FR-SR-07 | systemd 打包    | deb/rpm 安装二进制、配置模板、unit；首次安装生成 `/etc` 配置且不覆盖已有                                                                                                       |
-| FR-SR-08 | Prometheus 指标 | 默认 `METRICS_ADDR=:9108` 暴露 `/metrics`；空字符串关闭；含 `stream_up` / `relay_restarts_total` / `behind_seconds`（按 `stream_id`）及 Go/process collector；流删除时清 label |
+| 编号     | 需求            | 验收标准                                                                                                                                                                                                                                                                            |
+| -------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FR-SR-01 | 多路流并发      | `streams.yml` 中多条 `id/src/dst` 各自独立 relay goroutine；**启动/热重载**按序 stagger（默认 500ms）再进首拉                                                                                                                                                                       |
+| FR-SR-02 | 自动重连        | relay 退出后重拉；关 publish 后 **settle 5s** 再退避重推；全进程 **publish 握手间隔 ≥1s**（防重叠推流）；短跑失败退避 1s→30s；连续播放 ≥20s 后再断则 1s 重拉                                                                                                                        |
+| FR-SR-03 | 配置热重载      | `SIGHUP` / `systemctl reload`：停删改、启新增、换 src/dst；坏配置不改现网 worker；新增/替换 worker 带 stagger                                                                                                                                                                       |
+| FR-SR-04 | 日志            | 写 `stream.log`；`LOG_LEVEL`（默认 info）+ `LOG_FORMAT`（`text`\|`json`，默认 **text**，对齐 kkcore）；relay 错误/节奏告警带 stream id                                                                                                                                              |
+| FR-SR-05 | 日志轮转        | 按**打开日**跨本地日历日归档为 `stream.log.YYYY-MM-DD.gz`（gzip）；默认保留 30 天；启动与每分钟检查；清理含 `.gz` 与旧明文归档                                                                                                                                                      |
+| FR-SR-06 | 源节奏观测      | 用媒体 PTS 相对墙钟算 `behind_s` / 近似 `speed`；落后打 `source lagging`；慢握手异步打 `pull network`（不堵 remux）                                                                                                                                                                 |
+| FR-SR-07 | systemd 打包    | deb/rpm 安装二进制、配置模板、unit；首次安装生成 `/etc` 配置且不覆盖已有                                                                                                                                                                                                            |
+| FR-SR-08 | Prometheus 指标 | 默认 `METRICS_ADDR=:9108` 暴露 `/metrics`；空字符串关闭；含 `stream_up` / `relay_restarts_total` / `behind_seconds`（按 `stream_id`）及 Go/process collector；流删除时清 label                                                                                                      |
+| FR-SR-09 | 参数集跟上源站  | 同一条拉流上出现与开连时不同的 H264 SPS/PPS：在原 publish 连接重写 AVC sequence header（带这一包的 DTS）并继续转发，不拆连接。只来了 SPS 或只来了 PPS 时，另一半沿用已锁存的那份。相同字节不写。H265 扩展头在库里写不出时间戳，仍拆掉重连。不另开连接。画面片里没有新参数集时不处理 |
 
 ## 非功能需求
 
@@ -97,6 +98,7 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 
 | 版本  | 日期       | 说明                                                                                             |
 | ----- | ---------- | ------------------------------------------------------------------------------------------------ |
+| —     | 2026-12-16 | FR-SR-09：H264 参数集变了就在原连接重写 sequence header，不拆连接。H265 仍重连。发版 v1.0.10     |
 | 1.0.9 | 2026-12-08 | 全局 publish 握手间隔 1s + 启动/热重载 stagger 500ms；deploy 先 stop 再单次 start；RestartSec=10 |
 | 1.0.8 | 2026-12-08 | 重连前 `publishSettle` 统一 **5s**（原短跑 2s / 长跑 0.5s），降低 SRS DVR 空 `.tmp` 粘住         |
 | 1.1.1 | 2026-11-29 | 日志对齐 kk-aiops；轮转/退避/握手超时/并行停流等可靠性修复                                       |
@@ -111,6 +113,14 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 | —     | 2026-11-11 | 修复 Release：不再 chmod 已删除的 packaging/；module 路径 github.com/kevin197011/stream-runner   |
 
 ## 开发进度记录
+
+### 2026-12-16
+
+- **做了什么**：FR-SR-09。同一条拉流上 H264 SPS/PPS 与开连时不同，就在原 publish 连接重写 AVC sequence header，然后继续推
+- **决策**：跟 ffmpeg 换 extradata 一样，不另开连接、不拆本路（拆开会空出约 5 秒并可能留下空切片）。`Writer.Initialize` 会再起一个读循环，所以只 `Write` 一条 config。只来一半参数时另一半沿用已锁存的。相同字节不写。H265 扩展头在 gortmplib 里没有 DTS 字段，写出会把时间戳打成 0，所以 H265 仍重连。画面片里没有新参数集（E007 这种）不会自己好
+- **调研**：ffmpeg `flvdec` 把新的 AVC sequence header 收成 `AV_PKT_DATA_NEW_EXTRADATA`，下一包交给 H.264 解码器换 SPS。不做第二路拉流
+- **验证**：`go test ./internal/runner/ -count=1` → 29 pass（`TestApplyH264ParamsRewritesHeader` / `TestApplyH264ParamsKeepsLatchedHalf` / `TestH264ParamChanged` / `TestH265ParamChanged`）
+- **遗留**：发版 `v1.0.10` → 现网 42.8 / 41.5。E007 要靠这次重启才换到新头；之后同连接上新 SPS 会当场重写
 
 ### 2026-12-08
 
