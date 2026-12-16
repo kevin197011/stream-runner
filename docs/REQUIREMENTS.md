@@ -101,22 +101,22 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 
 ## 变更记录
 
-| 版本  | 日期       | 说明                                                                                             |
-| ----- | ---------- | ------------------------------------------------------------------------------------------------ |
-| —     | 2026-12-16 | FR-SR-10/11/12：发布写不堵读；DTS 回退或大跳拉回单调；AU 内 SEI 原样保留。未发版                 |
-| —     | 2026-12-16 | FR-SR-09：H264 参数集变了就在原连接重写 sequence header，不拆连接。H265 仍重连。发版 v1.0.10     |
-| 1.0.9 | 2026-12-08 | 全局 publish 握手间隔 1s + 启动/热重载 stagger 500ms；deploy 先 stop 再单次 start；RestartSec=10 |
-| 1.0.8 | 2026-12-08 | 重连前 `publishSettle` 统一 **5s**（原短跑 2s / 长跑 0.5s），降低 SRS DVR 空 `.tmp` 粘住         |
-| 1.1.1 | 2026-11-29 | 日志对齐 kk-aiops；轮转/退避/握手超时/并行停流等可靠性修复                                       |
-| 1.1.0 | 2026-11-23 | 原生 gortmplib remux，去掉 ffmpeg 运行时依赖；指标 `relay_restarts_total`                        |
-| 1.0.0 | 2025       | 初版多路拉流、热重载、打包                                                                       |
-| —     | 2026-11-11 | 代码布局改为 `cmd/` + `internal/runner`；配置与 unit 落盘到仓库                                  |
-| —     | 2026-11-11 | 日志改为按日轮转，默认保留 30 天                                                                 |
-| —     | 2026-11-11 | 构建基线升到 Go 1.27（当前稳定版 1.27.4）                                                        |
-| —     | 2026-11-11 | 删除 `scripts/`；deb/rpm 仅由 GitHub Release 产出                                                |
-| —     | 2026-11-11 | 采用 GoReleaser（对齐 krun）                                                                     |
-| —     | 2026-11-11 | `deploy.sh` 一键安装/卸载                                                                        |
-| —     | 2026-11-11 | 修复 Release：不再 chmod 已删除的 packaging/；module 路径 github.com/kevin197011/stream-runner   |
+| 版本  | 日期       | 说明                                                                                                                               |
+| ----- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| —     | 2026-12-16 | FR-SR-10/11/12：发布写不堵读；DTS 回退或大跳拉回单调；AU 内 SEI 原样保留。发版 v1.0.11，FN 42.8 与米兰 41.5 各 20 路 `stream_up=1` |
+| —     | 2026-12-16 | FR-SR-09：H264 参数集变了就在原连接重写 sequence header，不拆连接。H265 仍重连。发版 v1.0.10                                       |
+| 1.0.9 | 2026-12-08 | 全局 publish 握手间隔 1s + 启动/热重载 stagger 500ms；deploy 先 stop 再单次 start；RestartSec=10                                   |
+| 1.0.8 | 2026-12-08 | 重连前 `publishSettle` 统一 **5s**（原短跑 2s / 长跑 0.5s），降低 SRS DVR 空 `.tmp` 粘住                                           |
+| 1.1.1 | 2026-11-29 | 日志对齐 kk-aiops；轮转/退避/握手超时/并行停流等可靠性修复                                                                         |
+| 1.1.0 | 2026-11-23 | 原生 gortmplib remux，去掉 ffmpeg 运行时依赖；指标 `relay_restarts_total`                                                          |
+| 1.0.0 | 2025       | 初版多路拉流、热重载、打包                                                                                                         |
+| —     | 2026-11-11 | 代码布局改为 `cmd/` + `internal/runner`；配置与 unit 落盘到仓库                                                                    |
+| —     | 2026-11-11 | 日志改为按日轮转，默认保留 30 天                                                                                                   |
+| —     | 2026-11-11 | 构建基线升到 Go 1.27（当前稳定版 1.27.4）                                                                                          |
+| —     | 2026-11-11 | 删除 `scripts/`；deb/rpm 仅由 GitHub Release 产出                                                                                  |
+| —     | 2026-11-11 | 采用 GoReleaser（对齐 krun）                                                                                                       |
+| —     | 2026-11-11 | `deploy.sh` 一键安装/卸载                                                                                                          |
+| —     | 2026-11-11 | 修复 Release：不再 chmod 已删除的 packaging/；module 路径 github.com/kevin197011/stream-runner                                     |
 
 ## 开发进度记录
 
@@ -125,7 +125,7 @@ go build -o /tmp/stream-runner ./cmd/stream-runner
 - **做了什么**：FR-SR-10/11/12。发布写放进最多 16 个包的队列，读循环不再同步 `Write`。队列满就丢到下一张视频关键帧（这段音频也丢），`publish_drops_total` 计数。H264 sequence header 走同一队列，排不进则重连。视频 DTS 回退或向前跳过 10s 时，音视频共用一个偏移，输出落到上一包 + 1ms；10s 内的空隙原样。音视频 PTS 差超过 500ms 打日志，10 秒最多一次。访问单元里的 SEI 字节原样复制
 - **决策**：不重连去修时间戳（重连会留下空切片）。不丢帧去对齐口型，只报警。不改 gortmplib，所以单独 SEI 仍可能被库并进下一帧。100～300 路没有压测，上限靠每路 16 个包，满了就丢。退出时先关 publish 连接，再等写循环和库里的 publish 读循环，避免 `Write` 卡死
 - **验证**：`go test ./internal/runner/ -count=1` → 34 pass（`TestOutboundEnqueueDoesNotBlockWhenFull` / `TestOutboundKeyframeClearsSkip` / `TestMediaClockRepairsBackwardAndHugeJump` / `TestMediaClockKeepsSmallGapAndRateLimitsSkew` / `TestCloneAUKeepsSEIBytes`）
-- **遗留**：未发版，现网仍是 v1.0.10。H265 参数集变化仍重连。没有 300 路浸泡
+- **遗留**：已发版 `v1.0.11` 并部署 42.8 / 41.5。两机 `dpkg` 1.0.11、`active`、`stream_up=20`。H265 参数集变化仍重连。没有 300 路浸泡
 
 - **做了什么**：FR-SR-09。同一条拉流上 H264 SPS/PPS 与开连时不同，就在原 publish 连接重写 AVC sequence header，然后继续推
 - **决策**：跟 ffmpeg 换 extradata 一样，不另开连接、不拆本路（拆开会空出约 5 秒并可能留下空切片）。`Writer.Initialize` 会再起一个读循环，所以只 `Write` 一条 config。只来一半参数时另一半沿用已锁存的。相同字节不写。H265 扩展头在 gortmplib 里没有 DTS 字段，写出会把时间戳打成 0，所以 H265 仍重连。画面片里没有新参数集（E007 这种）不会自己好
