@@ -18,6 +18,8 @@ import (
 
 	"github.com/bluenviron/gortmplib"
 	"github.com/bluenviron/gortmplib/pkg/codecs"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 )
 
 // relayOnce pulls src and republishes to dst until ctx is done or the link fails.
@@ -103,7 +105,20 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 	if err != nil {
 		return fmt.Errorf("publish connect: %w", err)
 	}
-	defer publisher.Close()
+	var (
+		out         *outbound
+		writer      *gortmplib.Writer
+		writerReady bool
+	)
+	defer func() {
+		publisher.Close()
+		if out != nil {
+			out.closeAndWait()
+		}
+		if writerReady {
+			_ = writer.Wait()
+		}
+	}()
 
 	go func() {
 		<-ctx.Done()
@@ -122,10 +137,11 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 		return fmt.Errorf("no tracks on source")
 	}
 
-	writer := &gortmplib.Writer{Conn: publisher, Tracks: reader.Tracks()}
+	writer = &gortmplib.Writer{Conn: publisher, Tracks: reader.Tracks()}
 	if err := writer.Initialize(); err != nil {
 		return fmt.Errorf("writer: %w", err)
 	}
+	writerReady = true
 
 	slog.Info("relaying", "stream_id", streamID, "tracks", len(reader.Tracks()))
 	setStreamUp(streamID, true)
@@ -155,7 +171,9 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 		return err
 	}
 	gate := newMediaGate(tracksNeedRAP(reader.Tracks()))
-	if err := wireTracks(streamID, reader, writer, pace, gate, writeFail, fail); err != nil {
+	out = newOutbound(writeFail)
+	out.start()
+	if err := wireTracks(streamID, reader, writer, pace, gate, out, &mediaClock{}, fail); err != nil {
 		return err
 	}
 
@@ -166,7 +184,6 @@ func defaultRelayOnce(ctx context.Context, streamID, src, dst string) error {
 		if err := player.NetConn().SetReadDeadline(time.Now().Add(rwTimeout)); err != nil {
 			return err
 		}
-		_ = pubConn.SetWriteDeadline(time.Now().Add(rwTimeout))
 		if err := reader.Read(); err != nil {
 			if e := writeErr.Load(); e != nil {
 				return *e
@@ -204,7 +221,8 @@ func wireTracks(
 	writer *gortmplib.Writer,
 	pace *paceTracker,
 	gate *mediaGate,
-	writeFail func(func() error) error,
+	out *outbound,
+	clock *mediaClock,
 	fail func(error),
 ) error {
 	noteGateOpen := func(wasClosed bool) {
@@ -212,11 +230,39 @@ func wireTracks(
 			slog.Info("keyframe gate open", "stream_id", streamID)
 		}
 	}
-	gatedWrite := func(write func() error) {
+	noteSkew := func(skew time.Duration) {
+		if skew > 0 {
+			slog.Warn("audio and video timestamps diverged", "stream_id", streamID, "delta", skew.String())
+		}
+	}
+	send := func(video, key bool, pts, dts time.Duration, write func(pts, dts time.Duration) error) {
+		queued, began := out.enqueue(outItem{
+			video: video,
+			key:   key,
+			write: func() error { return write(pts, dts) },
+		})
+		if queued {
+			return
+		}
+		incPublishDrops(streamID)
+		if began {
+			slog.Warn("publish queue full, dropping until keyframe", "stream_id", streamID)
+		}
+	}
+	writeAudio := func(pts time.Duration, write func(pts time.Duration) error) {
 		if !gate.opened() {
 			return
 		}
-		writeFail(write)
+		outPTS, _, skew := clock.mapTS(false, pts, pts, time.Now())
+		noteSkew(skew)
+		send(false, false, outPTS, outPTS, func(outPTS, _ time.Duration) error {
+			return write(outPTS)
+		})
+	}
+	mapVideo := func(pts, dts time.Duration) (time.Duration, time.Duration) {
+		outPTS, outDTS, skew := clock.mapTS(true, pts, dts, time.Now())
+		noteSkew(skew)
+		return outPTS, outDTS
 	}
 	leadVideo := firstVideoTrack(reader.Tracks())
 	for _, track := range reader.Tracks() {
@@ -224,18 +270,26 @@ func wireTracks(
 		case *codecs.AV1:
 			reader.OnDataAV1(track, func(pts time.Duration, tu [][]byte) {
 				pace.note(pts)
+				outPTS, outDTS := mapVideo(pts, pts)
 				wasClosed := !gate.opened()
 				_ = gate.acceptOtherVideo()
 				noteGateOpen(wasClosed)
-				writeFail(func() error { return writer.WriteAV1(track, pts, tu) })
+				tuCopy := cloneAU(tu)
+				send(true, true, outPTS, outDTS, func(pts, _ time.Duration) error {
+					return writer.WriteAV1(track, pts, tuCopy)
+				})
 			})
 		case *codecs.VP9:
 			reader.OnDataVP9(track, func(pts time.Duration, frame []byte) {
 				pace.note(pts)
+				outPTS, outDTS := mapVideo(pts, pts)
 				wasClosed := !gate.opened()
 				_ = gate.acceptOtherVideo()
 				noteGateOpen(wasClosed)
-				writeFail(func() error { return writer.WriteVP9(track, pts, frame) })
+				frameCopy := append([]byte(nil), frame...)
+				send(true, true, outPTS, outDTS, func(pts, _ time.Duration) error {
+					return writer.WriteVP9(track, pts, frameCopy)
+				})
 			})
 		case *codecs.H265:
 			reader.OnDataH265(track, func(pts, dts time.Duration, au [][]byte) {
@@ -245,6 +299,7 @@ func wireTracks(
 					return
 				}
 				pace.note(pts)
+				outPTS, outDTS := mapVideo(pts, dts)
 				wasClosed := !gate.opened()
 				ok, err := gate.acceptH265(au)
 				if err != nil {
@@ -255,24 +310,27 @@ func wireTracks(
 					return
 				}
 				noteGateOpen(wasClosed)
-				writeFail(func() error { return writer.WriteH265(track, pts, dts, au) })
+				auCopy := cloneAU(au)
+				send(true, h265.IsRandomAccess(auCopy), outPTS, outDTS, func(pts, dts time.Duration) error {
+					return writer.WriteH265(track, pts, dts, auCopy)
+				})
 			})
 		case *codecs.H264:
 			reader.OnDataH264(track, func(pts, dts time.Duration, au [][]byte) {
-				if h264ParamChanged(codec, au) {
+				pace.note(pts)
+				outPTS, outDTS := mapVideo(pts, dts)
+				sps, pps, changed := nextH264Params(codec, au)
+				if changed {
 					if track != leadVideo {
 						fail(fmt.Errorf("parameter set changed on a secondary video track"))
 						return
 					}
-					if err := writeFail(func() error {
-						_, err := applyH264Params(codec, au, dts, writer.Conn)
-						return err
-					}); err != nil {
+					if err := queueH264Header(out, codec, writer.Conn, sps, pps, outDTS); err != nil {
+						fail(err)
 						return
 					}
 					slog.Info("sequence header updated", "stream_id", streamID, "codec", "h264")
 				}
-				pace.note(pts)
 				wasClosed := !gate.opened()
 				ok, err := gate.acceptH264(au)
 				if err != nil {
@@ -283,39 +341,66 @@ func wireTracks(
 					return
 				}
 				noteGateOpen(wasClosed)
-				writeFail(func() error { return writer.WriteH264(track, pts, dts, au) })
+				auCopy := cloneAU(au)
+				send(true, h264.IsRandomAccess(auCopy), outPTS, outDTS, func(pts, dts time.Duration) error {
+					return writer.WriteH264(track, pts, dts, auCopy)
+				})
 			})
 		case *codecs.Opus:
 			reader.OnDataOpus(track, func(pts time.Duration, packet []byte) {
-				gatedWrite(func() error { return writer.WriteOpus(track, pts, packet) })
+				packetCopy := append([]byte(nil), packet...)
+				writeAudio(pts, func(pts time.Duration) error { return writer.WriteOpus(track, pts, packetCopy) })
 			})
 		case *codecs.FLAC:
 			reader.OnDataFLAC(track, func(pts time.Duration, frame []byte) {
-				gatedWrite(func() error { return writer.WriteFLAC(track, pts, frame) })
+				frameCopy := append([]byte(nil), frame...)
+				writeAudio(pts, func(pts time.Duration) error { return writer.WriteFLAC(track, pts, frameCopy) })
 			})
 		case *codecs.MPEG4Audio:
 			reader.OnDataMPEG4Audio(track, func(pts time.Duration, au []byte) {
-				gatedWrite(func() error { return writer.WriteMPEG4Audio(track, pts, au) })
+				auCopy := append([]byte(nil), au...)
+				writeAudio(pts, func(pts time.Duration) error { return writer.WriteMPEG4Audio(track, pts, auCopy) })
 			})
 		case *codecs.MPEG1Audio:
 			reader.OnDataMPEG1Audio(track, func(pts time.Duration, frame []byte) {
-				gatedWrite(func() error { return writer.WriteMPEG1Audio(track, pts, frame) })
+				frameCopy := append([]byte(nil), frame...)
+				writeAudio(pts, func(pts time.Duration) error { return writer.WriteMPEG1Audio(track, pts, frameCopy) })
 			})
 		case *codecs.AC3:
 			reader.OnDataAC3(track, func(pts time.Duration, frame []byte) {
-				gatedWrite(func() error { return writer.WriteAC3(track, pts, frame) })
+				frameCopy := append([]byte(nil), frame...)
+				writeAudio(pts, func(pts time.Duration) error { return writer.WriteAC3(track, pts, frameCopy) })
 			})
 		case *codecs.G711:
 			reader.OnDataG711(track, func(pts time.Duration, samples []byte) {
-				gatedWrite(func() error { return writer.WriteG711(track, pts, samples) })
+				samplesCopy := append([]byte(nil), samples...)
+				writeAudio(pts, func(pts time.Duration) error { return writer.WriteG711(track, pts, samplesCopy) })
 			})
 		case *codecs.LPCM:
 			reader.OnDataLPCM(track, func(pts time.Duration, samples []byte) {
-				gatedWrite(func() error { return writer.WriteLPCM(track, pts, samples) })
+				samplesCopy := append([]byte(nil), samples...)
+				writeAudio(pts, func(pts time.Duration) error { return writer.WriteLPCM(track, pts, samplesCopy) })
 			})
 		default:
 			return fmt.Errorf("unsupported codec %T", track.Codec)
 		}
 	}
+	return nil
+}
+
+func queueH264Header(out *outbound, codec *codecs.H264, conn gortmplib.Conn, sps, pps []byte, dts time.Duration) error {
+	spsCopy := append([]byte(nil), sps...)
+	ppsCopy := append([]byte(nil), pps...)
+	queued, _ := out.enqueue(outItem{
+		header: true,
+		write: func() error {
+			return writeH264Sequence(conn, spsCopy, ppsCopy, dts)
+		},
+	})
+	if !queued {
+		return errPublishStalled
+	}
+	codec.SPS = spsCopy
+	codec.PPS = ppsCopy
 	return nil
 }

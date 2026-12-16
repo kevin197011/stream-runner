@@ -25,14 +25,23 @@ func applyH264Params(codec *codecs.H264, au [][]byte, dts time.Duration, conn go
 	if !changed {
 		return false, nil
 	}
+	if err := writeH264Sequence(conn, sps, pps, dts); err != nil {
+		return false, err
+	}
+	codec.SPS = bytes.Clone(sps)
+	codec.PPS = bytes.Clone(pps)
+	return true, nil
+}
+
+func writeH264Sequence(conn gortmplib.Conn, sps, pps []byte, dts time.Duration) error {
 	if len(sps) == 0 || len(pps) == 0 || len(sps) > 0xFFFF || len(pps) > 0xFFFF {
-		return false, errors.New("h264 parameter set missing or too large")
+		return errors.New("h264 parameter set missing or too large")
 	}
 	cfg, err := h264DecoderConfig(sps, pps)
 	if err != nil {
-		return false, err
+		return err
 	}
-	err = conn.Write(&message.Video{
+	return conn.Write(&message.Video{
 		ChunkStreamID:   message.VideoChunkStreamID,
 		MessageStreamID: 0x1000000,
 		DTS:             dts,
@@ -41,12 +50,6 @@ func applyH264Params(codec *codecs.H264, au [][]byte, dts time.Duration, conn go
 		PacketType:      message.VideoPacketTypeConfig,
 		AVCConfig:       cfg,
 	})
-	if err != nil {
-		return false, err
-	}
-	codec.SPS = bytes.Clone(sps)
-	codec.PPS = bytes.Clone(pps)
-	return true, nil
 }
 
 func h264DecoderConfig(sps, pps []byte) (*mp4.AVCDecoderConfiguration, error) {

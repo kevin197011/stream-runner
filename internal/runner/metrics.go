@@ -40,6 +40,11 @@ var (
 		Name: "stream_runner_bitstream_faults_total",
 		Help: "Times the relay exited because outbound video NALUs looked corrupt",
 	}, []string{"stream_id"})
+
+	publishDrops = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "stream_runner_publish_drops_total",
+		Help: "Packets not queued because the publish side fell behind",
+	}, []string{"stream_id"})
 )
 
 func init() {
@@ -50,6 +55,7 @@ func init() {
 		relayRestarts,
 		behindSeconds,
 		bitstreamFaults,
+		publishDrops,
 	)
 }
 
@@ -104,10 +110,15 @@ func incBitstreamFaults(streamID string) {
 	bitstreamFaults.WithLabelValues(streamID).Inc()
 }
 
+func incPublishDrops(streamID string) {
+	publishDrops.WithLabelValues(streamID).Inc()
+}
+
 // deleteStreamMetrics drops per-stream series so removed ids do not leak labels.
 func deleteStreamMetrics(streamID string) {
 	streamUp.DeleteLabelValues(streamID)
 	relayRestarts.DeleteLabelValues(streamID)
 	behindSeconds.DeleteLabelValues(streamID)
 	bitstreamFaults.DeleteLabelValues(streamID)
+	publishDrops.DeleteLabelValues(streamID)
 }
